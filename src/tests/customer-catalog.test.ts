@@ -11,6 +11,8 @@ import {
   summarizeEstimation,
   buildCustomerEstimateMessage,
   buildCustomerEstimateWhatsAppLink,
+  formatStoreWhatsAppDisplay,
+  resolveStoreWhatsAppNumber,
 } from '@/lib/customer-catalog';
 import { IProduct } from '@/lib/types';
 import { MockDataRepository } from '@/lib/repository/mock-repo';
@@ -85,6 +87,7 @@ describe('Customer Portal Catalog, Stock Check & Estimation', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -242,6 +245,23 @@ describe('Customer Portal Catalog, Stock Check & Estimation', () => {
       expect(decodeURIComponent(waUrl)).not.toContain('<script>');
       expect(decodeURIComponent(waUrl)).not.toContain('<b>');
     });
+    it('formats and resolves store WhatsApp destination prioritizing env override', () => {
+      expect(formatStoreWhatsAppDisplay('081900001111')).toBe('0819-0000-1111');
+      expect(formatStoreWhatsAppDisplay('6281900001111')).toBe('0819-0000-1111');
+      expect(formatStoreWhatsAppDisplay('+62 819-0000-1111')).toBe('0819-0000-1111');
+
+      const overridden = resolveStoreWhatsAppNumber('081900001111', '0812-3456-7890');
+      expect(overridden).toEqual({
+        displayPhone: '0819-0000-1111',
+        whatsappPhone: '6281900001111',
+      });
+
+      const fallback = resolveStoreWhatsAppNumber('', '0812-3456-7890');
+      expect(fallback).toEqual({
+        displayPhone: '0812-3456-7890',
+        whatsappPhone: '6281234567890',
+      });
+    });
   });
 
   describe('API Route /api/pelanggan/portal/catalog RBAC & Projection', () => {
@@ -254,7 +274,8 @@ describe('Customer Portal Catalog, Stock Check & Estimation', () => {
       expect(body.success).toBe(false);
     });
 
-    it('returns wholesale catalog and store phone for authenticated Warung / Grosir customer', async () => {
+    it('returns wholesale catalog and fallback store phone when NEXT_PUBLIC_STORE_WHATSAPP is unset', async () => {
+      vi.stubEnv('NEXT_PUBLIC_STORE_WHATSAPP', '');
       vi.spyOn(sessionModule, 'getCustomerServerSession').mockResolvedValue({
         accountId: 'cust-acc-002',
         customerId: '10000000-0000-0000-0000-000000000002', // Warung Bu Siti
@@ -269,6 +290,7 @@ describe('Customer Portal Catalog, Stock Check & Estimation', () => {
       const body = await res.json();
       expect(body.success).toBe(true);
       expect(body.data.customer_type).toBe('Warung / Grosir');
+      expect(body.data.store.phone).toBe('0812-3456-7890');
       expect(body.data.store.whatsapp_phone).toBe('6281234567890');
       expect(body.data.products.length).toBeGreaterThan(0);
 
@@ -278,6 +300,39 @@ describe('Customer Portal Catalog, Stock Check & Estimation', () => {
       expect(beras.price_type).toBe('wholesale');
       expect(beras.applied_price).toBe(69000);
       expect(beras.unit_savings).toBe(5000);
+    });
+
+    it('overrides store WhatsApp destination from NEXT_PUBLIC_STORE_WHATSAPP env var', async () => {
+      vi.stubEnv('NEXT_PUBLIC_STORE_WHATSAPP', '081900001111');
+      vi.spyOn(sessionModule, 'getCustomerServerSession').mockResolvedValue({
+        accountId: 'cust-acc-002',
+        customerId: '10000000-0000-0000-0000-000000000002',
+        role: 'CUSTOMER',
+        name: 'Warung Bu Siti',
+        whatsapp_number: '081298765432',
+        createdAt: Date.now(),
+      });
+
+      const res = await getCatalogRoute();
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.success).toBe(true);
+      expect(body.data.store.phone).toBe('0819-0000-1111');
+      expect(body.data.store.whatsapp_phone).toBe('6281900001111');
+
+      const beras = body.data.products.find(
+        (p: { id: string }) => p.id === '20000000-0000-0000-0000-000000000001'
+      );
+      const waLink = buildCustomerEstimateWhatsAppLink({
+        storePhone: body.data.store.whatsapp_phone,
+        storeName: body.data.store.store_name,
+        ownerName: body.data.store.owner_name,
+        customerName: 'Warung Bu Siti',
+        customerType: 'Warung / Grosir',
+        items: upsertEstimationItem([], beras, 1).items,
+        paymentPlan: 'TUNAI',
+      });
+      expect(waLink.startsWith('https://wa.me/6281900001111?text=')).toBe(true);
     });
 
     it('returns retail catalog and omits wholesale pricing for Eceran customer', async () => {

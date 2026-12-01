@@ -5,8 +5,8 @@ import { INITIAL_STORE_SETTINGS } from '@/lib/mock-data';
 import {
   extractCatalogCategories,
   projectCatalogForCustomer,
+  resolveStoreWhatsAppNumber,
 } from '@/lib/customer-catalog';
-import { normalizeIndonesianPhone } from '@/lib/whatsapp';
 import { CustomerType } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -31,6 +31,10 @@ export async function GET() {
 
     const catalogProducts = projectCatalogForCustomer(products, customerType);
     const categories = extractCatalogCategories(catalogProducts);
+    const storeWhatsApp = resolveStoreWhatsAppNumber(
+      process.env.NEXT_PUBLIC_STORE_WHATSAPP,
+      storeSettings.phone
+    );
 
     return NextResponse.json({
       success: true,
@@ -39,8 +43,8 @@ export async function GET() {
         store: {
           store_name: storeSettings.store_name,
           owner_name: storeSettings.owner_name,
-          phone: storeSettings.phone,
-          whatsapp_phone: normalizeIndonesianPhone(storeSettings.phone),
+          phone: storeWhatsApp.displayPhone,
+          whatsapp_phone: storeWhatsApp.whatsappPhone,
           address: storeSettings.address,
         },
         categories,

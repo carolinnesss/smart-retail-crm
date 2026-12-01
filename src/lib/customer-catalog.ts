@@ -1,7 +1,7 @@
 import { CustomerType, IProduct } from './types';
 import { calculateItemPrice, roundQuantity } from './pricing';
 import { formatDecimalQty, formatIDR } from './formatters';
-import { buildWhatsAppLink } from './whatsapp';
+import { buildWhatsAppLink, normalizeIndonesianPhone } from './whatsapp';
 
 export type CatalogStockStatus = 'TERSEDIA' | 'MENIPIS' | 'HABIS';
 
@@ -507,4 +507,69 @@ export function buildCustomerEstimateWhatsAppLink(params: {
 }): string {
   const message = buildCustomerEstimateMessage(params);
   return buildWhatsAppLink(params.storePhone, message);
+}
+
+/**
+ * Formats an Indonesian phone number for human-readable store contact display (08xx-xxxx-xxxx).
+ */
+export function formatStoreWhatsAppDisplay(
+  phone: string | null | undefined
+): string {
+  const normalizedWa = normalizeIndonesianPhone(phone);
+  if (!normalizedWa) {
+    return (phone || '').trim();
+  }
+
+  const localDigits = normalizedWa.startsWith('62')
+    ? `0${normalizedWa.slice(2)}`
+    : normalizedWa;
+
+  if (localDigits.length >= 10) {
+    return `${localDigits.slice(0, 4)}-${localDigits.slice(4, 8)}-${localDigits.slice(8)}`;
+  }
+
+  if (localDigits.length >= 8) {
+    return `${localDigits.slice(0, 4)}-${localDigits.slice(4)}`;
+  }
+
+  return localDigits;
+}
+
+/**
+ * Resolves the Customer Portal store WhatsApp destination number independently
+ * from owner authentication credentials and landing page metadata.
+ * Prefers `envPhone` (e.g. NEXT_PUBLIC_STORE_WHATSAPP) and falls back to `fallbackPhone`.
+ */
+export function resolveStoreWhatsAppNumber(
+  envPhone?: string | null,
+  fallbackPhone?: string | null
+): {
+  displayPhone: string;
+  whatsappPhone: string;
+} {
+  const trimmedEnv = (envPhone || '').trim();
+  const trimmedFallback = (fallbackPhone || '').trim();
+
+  const envWa = trimmedEnv ? normalizeIndonesianPhone(trimmedEnv) : '';
+  if (envWa) {
+    return {
+      displayPhone: formatStoreWhatsAppDisplay(envWa),
+      whatsappPhone: envWa,
+    };
+  }
+
+  const fallbackWa = trimmedFallback
+    ? normalizeIndonesianPhone(trimmedFallback)
+    : '';
+  if (fallbackWa) {
+    return {
+      displayPhone: formatStoreWhatsAppDisplay(fallbackWa),
+      whatsappPhone: fallbackWa,
+    };
+  }
+
+  return {
+    displayPhone: trimmedEnv || trimmedFallback,
+    whatsappPhone: '',
+  };
 }

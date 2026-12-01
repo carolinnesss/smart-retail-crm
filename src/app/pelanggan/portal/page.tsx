@@ -43,6 +43,7 @@ import {
   supportsDecimalQuantity,
   buildCustomerEstimateMessage,
   buildCustomerEstimateWhatsAppLink,
+  resolveStoreWhatsAppNumber,
 } from '@/lib/customer-catalog';
 
 interface CustomerProfile {
@@ -351,7 +352,16 @@ export default function PelangganPortalPage() {
 
   const storeName = storeInfo?.store_name || 'Toko Sembako Berkah Mandiri';
   const ownerName = storeInfo?.owner_name || 'Pemilik Toko';
-  const storePhone = storeInfo?.phone || '';
+  const storeWhatsApp = useMemo(
+    () =>
+      resolveStoreWhatsAppNumber(
+        process.env.NEXT_PUBLIC_STORE_WHATSAPP,
+        storeInfo?.whatsapp_phone || storeInfo?.phone
+      ),
+    [storeInfo?.whatsapp_phone, storeInfo?.phone]
+  );
+  const storePhoneDisplay = storeWhatsApp.displayPhone;
+  const storeWaTarget = storeWhatsApp.whatsappPhone;
 
   const estimateMessageText = useMemo(() => {
     if (estimationItems.length === 0) return '';
@@ -379,9 +389,9 @@ export default function PelangganPortalPage() {
   ]);
 
   const estimateWaLink = useMemo(() => {
-    if (estimationItems.length === 0 || !storePhone) return '';
+    if (estimationItems.length === 0 || !storeWaTarget) return '';
     return buildCustomerEstimateWhatsAppLink({
-      storePhone,
+      storePhone: storeWaTarget,
       storeName,
       ownerName,
       customerName: profile?.name || 'Pelanggan',
@@ -394,7 +404,7 @@ export default function PelangganPortalPage() {
     });
   }, [
     estimationItems,
-    storePhone,
+    storeWaTarget,
     storeName,
     ownerName,
     profile?.name,
@@ -1396,9 +1406,9 @@ export default function PelangganPortalPage() {
                   </div>
                 </div>
 
-                {storeInfo && (
+                {(storeInfo || storePhoneDisplay) && (
                   <div className="text-[11px] text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-100">
-                    Tujuan WhatsApp: <strong>{ownerName}</strong> ({storePhone || '-'})
+                    Tujuan WhatsApp: <strong>{ownerName}</strong> ({storePhoneDisplay || '-'})
                   </div>
                 )}
 
