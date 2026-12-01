@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Activity,
   MessageCircle,
@@ -18,10 +19,15 @@ import {
 } from 'lucide-react';
 import { IRestockPrediction, RestockUrgencyStatus } from '@/lib/types';
 import { formatDate } from '@/lib/formatters';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
+import { SessionExpiredCard } from '@/components/auth/SessionExpiredCard';
 
 export default function RestockRadarPage() {
+  const router = useRouter();
   const [predictions, setPredictions] = useState<IRestockPrediction[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [alpha, setAlpha] = useState<number>(0.3);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -29,18 +35,28 @@ export default function RestockRadarPage() {
 
   const loadPredictions = useCallback(async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const res = await fetch(`/api/radar?alpha=${alpha}`);
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setLoadError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/radar'));
+        return;
+      }
       const data = await res.json();
-      if (data.success && Array.isArray(data.data)) {
+      if (res.ok && data.success && Array.isArray(data.data)) {
         setPredictions(data.data);
+      } else {
+        setLoadError(data.error || 'Gagal memuat prediksi restok.');
       }
     } catch (err) {
       console.error('Error loading restock predictions', err);
+      setLoadError('Gagal memuat prediksi restok dari server.');
     } finally {
       setIsLoading(false);
     }
-  }, [alpha]);
+  }, [alpha, router]);
 
   useEffect(() => {
     loadPredictions();
@@ -80,6 +96,10 @@ export default function RestockRadarPage() {
       total: predictions.length,
     };
   }, [predictions]);
+
+  if (sessionExpired) {
+    return <SessionExpiredCard currentPath="/radar" />;
+  }
 
   return (
     <div className="space-y-6">
@@ -286,6 +306,12 @@ export default function RestockRadarPage() {
                   <td colSpan={7} className="text-center py-12 text-slate-400">
                     <RefreshCw className="w-6 h-6 animate-spin mx-auto text-emerald-600 mb-2" />
                     <span>Menganalisis siklus belanja sembako EWMA...</span>
+                  </td>
+                </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={7} className="text-center py-12 text-rose-600 font-semibold">
+                    {loadError}
                   </td>
                 </tr>
               ) : filteredPredictions.length === 0 ? (

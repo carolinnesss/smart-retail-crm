@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Users,
   Search,
@@ -26,10 +27,15 @@ import { ICustomer } from '@/lib/types';
 import { formatIDR } from '@/lib/formatters';
 import { CustomerModal } from '@/components/crm/CustomerModal';
 import { DebtPaymentModal } from '@/components/crm/DebtPaymentModal';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
+import { SessionExpiredCard } from '@/components/auth/SessionExpiredCard';
 
 export default function CrmPage() {
+  const router = useRouter();
   const [customers, setCustomers] = useState<ICustomer[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'all' | 'Warung / Grosir' | 'Eceran' | 'debt'>('all');
 
@@ -42,18 +48,28 @@ export default function CrmPage() {
 
   const fetchCustomers = useCallback(async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const res = await fetch('/api/customers');
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setLoadError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/crm'));
+        return;
+      }
       const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
+      if (res.ok && json.success && Array.isArray(json.data)) {
         setCustomers(json.data);
+      } else {
+        setLoadError(json.error || 'Gagal memuat buku pelanggan.');
       }
     } catch (err) {
       console.error('Error fetching customers', err);
+      setLoadError('Gagal memuat buku pelanggan dari server.');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     fetchCustomers();
@@ -87,6 +103,10 @@ export default function CrmPage() {
       return true;
     });
   }, [customers, activeTab, searchQuery]);
+
+  if (sessionExpired) {
+    return <SessionExpiredCard currentPath="/crm" />;
+  }
 
   return (
     <div className="space-y-6">
@@ -241,6 +261,10 @@ export default function CrmPage() {
             <div className="p-8 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
               <RefreshCw className="w-4 h-4 animate-spin text-slate-400" />
               <span>Memuat buku pelanggan...</span>
+            </div>
+          ) : loadError ? (
+            <div className="p-8 text-center text-sm text-rose-600 font-semibold">
+              {loadError}
             </div>
           ) : filteredCustomers.length === 0 ? (
             <div className="p-12 text-center text-slate-500">

@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { X, UserPlus, Edit3, Store, User, Lock } from 'lucide-react';
 import { ICustomer, UserRole } from '@/lib/types';
 import { formatIDR } from '@/lib/formatters';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
 
 interface CustomerModalProps {
   isOpen: boolean;
@@ -18,6 +20,7 @@ export function CustomerModal({
   customer,
   onSaved,
 }: CustomerModalProps) {
+  const router = useRouter();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
@@ -92,6 +95,12 @@ export function CustomerModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+
+      if (res.status === 401) {
+        setError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/crm'));
+        return;
+      }
 
       const data = await res.json();
       if (!res.ok || !data.success) {

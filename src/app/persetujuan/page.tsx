@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   UserCheck,
   UserX,
@@ -16,6 +17,8 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { formatDate } from '@/lib/formatters';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
+import { SessionExpiredCard } from '@/components/auth/SessionExpiredCard';
 
 interface PendingAccount {
   id: string;
@@ -34,9 +37,11 @@ interface ExistingCustomer {
 }
 
 export default function OwnerApprovalsPage() {
+  const router = useRouter();
   const [pendingAccounts, setPendingAccounts] = useState<PendingAccount[]>([]);
   const [existingCustomers, setExistingCustomers] = useState<ExistingCustomer[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -52,13 +57,19 @@ export default function OwnerApprovalsPage() {
   const [rejectionReason, setRejectionReason] = useState<string>('');
   const [submittingReject, setSubmittingReject] = useState(false);
 
-  const fetchApprovals = async () => {
+  const fetchApprovals = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/approvals');
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/persetujuan'));
+        return;
+      }
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setPendingAccounts(data.pending_accounts || []);
         setExistingCustomers(data.existing_customers || []);
       } else {
@@ -69,11 +80,11 @@ export default function OwnerApprovalsPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [router]);
 
   useEffect(() => {
     fetchApprovals();
-  }, []);
+  }, [fetchApprovals]);
 
   const handleApprove = async () => {
     if (!selectedAccountForApprove) return;
@@ -96,6 +107,14 @@ export default function OwnerApprovalsPage() {
           existing_customer_id: approvalMode === 'LINK_EXISTING' ? selectedCustomerId : undefined,
         }),
       });
+
+      if (res.status === 401) {
+        setSelectedAccountForApprove(null);
+        setSessionExpired(true);
+        setError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/persetujuan'));
+        return;
+      }
 
       const data = await res.json();
 
@@ -141,6 +160,14 @@ export default function OwnerApprovalsPage() {
         }),
       });
 
+      if (res.status === 401) {
+        setSelectedAccountForReject(null);
+        setSessionExpired(true);
+        setError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/persetujuan'));
+        return;
+      }
+
       const data = await res.json();
 
       if (!res.ok || !data.success) {
@@ -165,6 +192,10 @@ export default function OwnerApprovalsPage() {
       c.name.toLowerCase().includes(customerSearch.toLowerCase()) ||
       c.whatsapp_number.includes(customerSearch)
   );
+
+  if (sessionExpired) {
+    return <SessionExpiredCard currentPath="/persetujuan" />;
+  }
 
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6">

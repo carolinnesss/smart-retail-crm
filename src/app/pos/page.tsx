@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   ShoppingCart,
   Store,
@@ -11,6 +12,8 @@ import {
 } from 'lucide-react';
 import { ICustomer, IProduct, ITransaction, CreateTransactionInput } from '@/lib/types';
 import { useCart } from '@/hooks/useCart';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
+import { SessionExpiredCard } from '@/components/auth/SessionExpiredCard';
 import { CustomerSelector } from '@/components/pos/CustomerSelector';
 import { ProductCatalogGrid } from '@/components/pos/ProductCatalogGrid';
 import { CartSummary } from '@/components/pos/CartSummary';
@@ -21,11 +24,13 @@ import { KasbonGuardModal } from '@/components/pos/KasbonGuardModal';
 import { DebtPaymentModal } from '@/components/pos/DebtPaymentModal';
 
 export default function PosPage() {
+  const router = useRouter();
   const [customers, setCustomers] = useState<ICustomer[]>([]);
   const [products, setProducts] = useState<IProduct[]>([]);
   const [selectedCustomer, setSelectedCustomer] = useState<ICustomer | null>(null);
 
   const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -54,6 +59,13 @@ export default function PosPage() {
         fetch('/api/approvals').catch(() => null),
       ]);
 
+      if (resCust.status === 401 || resProd.status === 401) {
+        setSessionExpired(true);
+        setErrorMessage(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/pos'));
+        return null;
+      }
+
       const dataCust = await resCust.json();
       const dataProd = await resProd.json();
       if (resAppr && resAppr.ok) {
@@ -69,10 +81,14 @@ export default function PosPage() {
       if (dataCust.success && Array.isArray(dataCust.data)) {
         freshCustomers = dataCust.data;
         setCustomers(freshCustomers);
+      } else if (!resCust.ok) {
+        setErrorMessage(dataCust.error || 'Gagal memuat data pelanggan dari server.');
       }
       if (dataProd.success && Array.isArray(dataProd.data)) {
         freshProducts = dataProd.data;
         setProducts(freshProducts);
+      } else if (!resProd.ok) {
+        setErrorMessage(dataProd.error || 'Gagal memuat katalog produk dari server.');
       }
       return { customers: freshCustomers, products: freshProducts };
     } catch (err: any) {
@@ -81,7 +97,7 @@ export default function PosPage() {
     } finally {
       setIsLoadingData(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     loadInitialData();
@@ -150,6 +166,15 @@ export default function PosPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+
+      if (res.status === 401) {
+        setIsQuickCashOpen(false);
+        setIsKasbonCheckoutOpen(false);
+        setSessionExpired(true);
+        setErrorMessage(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/pos'));
+        return;
+      }
 
       const json = await res.json();
 
@@ -233,6 +258,10 @@ export default function PosPage() {
       notes,
     });
   };
+
+  if (sessionExpired) {
+    return <SessionExpiredCard currentPath="/pos" />;
+  }
 
   return (
     <div className="space-y-4">

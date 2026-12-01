@@ -4,11 +4,13 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Store, Lock, Mail, AlertCircle, ArrowRight } from 'lucide-react';
+import { sanitizeNextPath } from '@/lib/auth/redirect';
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const nextUrl = searchParams.get('next');
+  const rawNextUrl = searchParams.get('next');
+  const safeNextUrl = sanitizeNextPath(rawNextUrl);
   const errorParam = searchParams.get('error');
 
   const [email, setEmail] = useState('');
@@ -21,17 +23,23 @@ function LoginForm() {
       setErrorMessage('Akun Anda dinonaktifkan oleh pemilik toko.');
     } else if (errorParam === 'timeout') {
       setErrorMessage('Sesi telah berakhir karena 8 jam tanpa aktivitas. Silakan login kembali.');
+    } else if (errorParam === 'expired') {
+      setErrorMessage('Sesi berakhir, silakan login lagi.');
     }
 
     fetch('/api/auth/me')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && data.success) {
-          router.push('/dashboard');
+        if (
+          data &&
+          data.success &&
+          (data.profile?.role === 'OWNER' || data.profile?.role === 'CASHIER')
+        ) {
+          router.replace(safeNextUrl || '/dashboard');
         }
       })
       .catch(() => {});
-  }, [errorParam, router]);
+  }, [errorParam, router, safeNextUrl]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,11 +61,7 @@ function LoginForm() {
         return;
       }
 
-      if (nextUrl) {
-        router.push(nextUrl);
-      } else {
-        router.push('/dashboard');
-      }
+      router.push(safeNextUrl || '/dashboard');
       router.refresh();
     } catch {
       setErrorMessage('Terjadi kesalahan jaringan. Silakan periksa koneksi Anda.');

@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { X, CreditCard, CheckCircle2, AlertTriangle, ArrowDownRight, Sparkles } from 'lucide-react';
 import { ICustomer } from '@/lib/types';
 import { formatIDR } from '@/lib/formatters';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
 
 interface DebtPaymentModalProps {
   isOpen: boolean;
@@ -20,6 +22,7 @@ export function DebtPaymentModal({
   customer,
   onSaved,
 }: DebtPaymentModalProps) {
+  const router = useRouter();
   const [amountInput, setAmountInput] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -66,6 +69,12 @@ export function DebtPaymentModal({
           notes: notes.trim() || undefined,
         }),
       });
+
+      if (res.status === 401) {
+        setError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/crm'));
+        return;
+      }
 
       const json = await res.json();
       if (!res.ok || !json.success) {

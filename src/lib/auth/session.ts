@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { AuthSession } from './types';
 import { createServerSupabaseClient } from '../supabase/server';
-import { isSupabaseConfigured } from '../supabase';
+import { getSupabaseClient, isSupabaseConfigured } from '../supabase';
 import { getMockProfileById, isMockAuthAllowed } from './mock-auth';
 import { getRepository } from '../repository';
 
@@ -74,11 +74,25 @@ export async function getServerSession(): Promise<AuthSession | null> {
         } = await supabase.auth.getUser();
 
         if (!userError && user) {
-          const { data: profile, error: profileError } = await supabase
+          let { data: profile, error: profileError } = await supabase
             .from('profiles')
             .select('*')
             .eq('id', user.id)
             .single();
+
+          // Fallback read via server service-role client ONLY after user JWT was verified by getUser()
+          if ((profileError || !profile) && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+            const adminClient = getSupabaseClient();
+            if (adminClient) {
+              const adminRes = await adminClient
+                .from('profiles')
+                .select('*')
+                .eq('id', user.id)
+                .single();
+              profile = adminRes.data;
+              profileError = adminRes.error;
+            }
+          }
 
           if (!profileError && profile && profile.is_active) {
             return {

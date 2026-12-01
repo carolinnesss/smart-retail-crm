@@ -1,8 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { isSupabaseConfigured } from '@/lib/supabase';
+import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 import { loginMockUser, isMockAuthAllowed } from '@/lib/auth/mock-auth';
-import { SESSION_COOKIE_NAME } from '@/lib/auth/session';
-import { createServerClient } from '@supabase/ssr';
+import {
+  SESSION_COOKIE_NAME,
+  KASIR_SESSION_COOKIE_NAME,
+  CUSTOMER_SESSION_COOKIE_NAME,
+} from '@/lib/auth/session';
+import { createServerClient, type CookieOptions } from '@supabase/ssr';
+
+type PendingCookie = {
+  name: string;
+  value: string;
+  options: CookieOptions;
+};
+
+function clearLegacyCookies(response: NextResponse, clearMainDemoCookie: boolean) {
+  const namesToClear = [
+    ...(clearMainDemoCookie ? [SESSION_COOKIE_NAME] : []),
+    KASIR_SESSION_COOKIE_NAME,
+    CUSTOMER_SESSION_COOKIE_NAME,
+  ];
+  namesToClear.forEach((name) => {
+    response.cookies.set({
+      name,
+      value: '',
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 0,
+    });
+  });
+}
 
 // In-memory rate limiting map (IP / email based)
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -69,21 +98,21 @@ export async function POST(request: NextRequest) {
 
     // --- Mode 1: Supabase Connected Mode ---
     if (isSupabaseConfigured()) {
-      let response = NextResponse.json({ success: true, message: 'Login berhasil.' });
+      const pendingCookies: PendingCookie[] = [];
 
       const supabase = createServerClient(
         process.env.NEXT_PUBLIC_SUPABASE_URL!,
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
         {
           cookies: {
-            get(name: string) {
-              return request.cookies.get(name)?.value;
+            getAll() {
+              return request.cookies.getAll();
             },
-            set(name: string, value: string, options) {
-              response.cookies.set({ name, value, ...options });
-            },
-            remove(name: string, options) {
-              response.cookies.set({ name, value: '', ...options });
+            setAll(cookiesToSet) {
+              cookiesToSet.forEach(({ name, value, options }) => {
+                pendingCookies.push({ name, value, options });
+                request.cookies.set(name, value);
+              });
             },
           },
         }
@@ -106,16 +135,55 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Check profile is_active status
-      const { data: profile } = await supabase
+      // Check profile status (with service-role fallback if RLS hides inactive rows)
+      let { data: profile, error: profileError } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', authData.user.id)
         .single();
 
-      if (profile && !profile.is_active) {
+      if ((profileError || !profile) && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+        const adminClient = getSupabaseClient();
+        if (adminClient) {
+          const adminRes = await adminClient
+            .from('profiles')
+            .select('*')
+            .eq('id', authData.user.id)
+            .single();
+          profile = adminRes.data;
+        }
+      }
+
+      const applySupabaseCookies = (res: NextResponse) => {
+        pendingCookies.forEach(({ name, value, options }) => {
+          res.cookies.set({
+            name,
+            value,
+            ...options,
+            path: options?.path ?? '/',
+            sameSite: options?.sameSite ?? 'lax',
+            secure: options?.secure ?? process.env.NODE_ENV === 'production',
+          });
+        });
+        return res;
+      };
+
+      if (!profile) {
         await supabase.auth.signOut();
-        return NextResponse.json(
+        const errRes = NextResponse.json(
+          {
+            success: false,
+            error:
+              'Profil akun Owner belum ditemukan di tabel profiles. Pastikan trigger database sudah aktif atau profil akun sudah dibuat.',
+          },
+          { status: 403 }
+        );
+        return applySupabaseCookies(errRes);
+      }
+
+      if (!profile.is_active) {
+        await supabase.auth.signOut();
+        const errRes = NextResponse.json(
           {
             success: false,
             error:
@@ -123,19 +191,29 @@ export async function POST(request: NextRequest) {
           },
           { status: 403 }
         );
+        return applySupabaseCookies(errRes);
       }
 
       clearRateLimit(rateLimitKey);
 
-      return NextResponse.json({
+      const response = NextResponse.json({
         success: true,
         message: 'Login berhasil.',
         user: {
           id: authData.user.id,
           email: authData.user.email,
         },
-        profile,
+        profile: {
+          ...profile,
+          email: authData.user.email,
+        },
       });
+
+      applySupabaseCookies(response);
+      // Clear conflicting legacy demo/customer cookies so they never clash with Supabase session
+      clearLegacyCookies(response, true);
+
+      return response;
     }
 
     // --- Mode 2: Zero-Config Mock Mode ---
@@ -178,6 +256,8 @@ export async function POST(request: NextRequest) {
         path: '/',
         maxAge: 60 * 60 * 24, // 24 hours
       });
+
+      clearLegacyCookies(response, false);
 
       return response;
     }

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Package,
   Search,
@@ -18,6 +19,8 @@ import {
 } from 'lucide-react';
 import { IProduct } from '@/lib/types';
 import { formatIDR } from '@/lib/formatters';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
+import { SessionExpiredCard } from '@/components/auth/SessionExpiredCard';
 
 const CATEGORIES = [
   'Semua',
@@ -32,8 +35,11 @@ const CATEGORIES = [
 ];
 
 export default function InventoryPage() {
+  const router = useRouter();
   const [products, setProducts] = useState<IProduct[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
   const [showLowStockOnly, setShowLowStockOnly] = useState<boolean>(false);
@@ -46,18 +52,28 @@ export default function InventoryPage() {
 
   const fetchProducts = useCallback(async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const res = await fetch('/api/products');
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setLoadError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/inventory'));
+        return;
+      }
       const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
+      if (res.ok && json.success && Array.isArray(json.data)) {
         setProducts(json.data);
+      } else {
+        setLoadError(json.error || 'Gagal memuat katalog produk.');
       }
     } catch (err) {
       console.error('Error fetching inventory products', err);
+      setLoadError('Gagal memuat katalog produk dari server.');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     fetchProducts();
@@ -116,6 +132,14 @@ export default function InventoryPage() {
         }),
       });
 
+      if (res.status === 401) {
+        setIsStockModalOpen(false);
+        setSessionExpired(true);
+        setLoadError(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/inventory'));
+        return;
+      }
+
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Gagal memperbarui stok.');
@@ -129,6 +153,10 @@ export default function InventoryPage() {
       setIsUpdatingStock(false);
     }
   };
+
+  if (sessionExpired) {
+    return <SessionExpiredCard currentPath="/inventory" />;
+  }
 
   return (
     <div className="space-y-6">
@@ -291,6 +319,12 @@ export default function InventoryPage() {
                   <td colSpan={8} className="py-12 text-center text-slate-500">
                     <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-1 text-slate-400" />
                     <span>Memuat katalog inventaris sembako...</span>
+                  </td>
+                </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-rose-600 font-semibold">
+                    {loadError}
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (

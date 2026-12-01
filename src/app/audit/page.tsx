@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   FileText,
   Filter,
@@ -12,6 +13,8 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { formatDate } from '@/lib/formatters';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
+import { SessionExpiredCard } from '@/components/auth/SessionExpiredCard';
 
 interface AuditLogItem {
   id: string;
@@ -26,8 +29,10 @@ interface AuditLogItem {
 }
 
 export default function AuditLogPage() {
+  const router = useRouter();
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [error, setError] = useState('');
   const [actionFilter, setActionFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -40,6 +45,12 @@ export default function AuditLogPage() {
           ? `/api/audit-log?action=${encodeURIComponent(actionFilter)}`
           : '/api/audit-log';
         const res = await fetch(url);
+        if (res.status === 401) {
+          setSessionExpired(true);
+          setError(SESSION_EXPIRED_MESSAGE);
+          router.replace(buildLoginRedirectUrl('/audit'));
+          return;
+        }
         const data = await res.json();
         if (res.ok && data.success) {
           setLogs(data.data || []);
@@ -54,7 +65,7 @@ export default function AuditLogPage() {
     };
 
     fetchLogs();
-  }, [actionFilter]);
+  }, [actionFilter, router]);
 
   const getActionBadge = (action: string) => {
     switch (action) {
@@ -84,6 +95,10 @@ export default function AuditLogPage() {
       JSON.stringify(log.new_value || {}).toLowerCase().includes(q)
     );
   });
+
+  if (sessionExpired) {
+    return <SessionExpiredCard currentPath="/audit" />;
+  }
 
   return (
     <div className="space-y-6">

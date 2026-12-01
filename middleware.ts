@@ -5,6 +5,7 @@ import {
   KASIR_SESSION_COOKIE_NAME,
   CUSTOMER_SESSION_COOKIE_NAME,
 } from './src/lib/auth/session';
+import { buildLoginRedirectUrl, sanitizeNextPath } from './src/lib/auth/redirect';
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -24,7 +25,12 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/persetujuan', request.url));
   }
   if (pathname === '/kasir' || pathname.startsWith('/kasir/')) {
-    return NextResponse.redirect(new URL('/login', request.url));
+    const loginUrl = new URL('/login', request.url);
+    const safeNext = sanitizeNextPath(request.nextUrl.searchParams.get('next'));
+    if (safeNext) {
+      loginUrl.searchParams.set('next', safeNext);
+    }
+    return NextResponse.redirect(loginUrl);
   }
 
   // 3. Define public auth endpoints
@@ -33,65 +39,67 @@ export async function middleware(request: NextRequest) {
     pathname === '/pelanggan/login' ||
     pathname === '/pelanggan/register' ||
     pathname === '/api/auth/login' ||
+    pathname === '/api/auth/logout' ||
+    pathname === '/api/auth/me' ||
     pathname === '/api/pelanggan/login' ||
+    pathname === '/api/pelanggan/logout' ||
     pathname === '/api/pelanggan/register';
 
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const isSupabase = Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
-      !process.env.NEXT_PUBLIC_SUPABASE_URL.includes('placeholder')
+    supabaseUrl &&
+      supabaseAnonKey &&
+      supabaseUrl.trim().length > 0 &&
+      supabaseAnonKey.trim().length > 0 &&
+      !supabaseUrl.includes('placeholder') &&
+      !supabaseAnonKey.includes('placeholder') &&
+      supabaseUrl.startsWith('http')
   );
 
   let isOwnerAuthenticated = false;
   let isOwnerActive = true;
 
   let isCustomerAuthenticated = false;
-  let customerAccountId: string | null = null;
 
   let response = NextResponse.next({
-    request: {
-      headers: request.headers,
-    },
+    request,
   });
 
-  // 4. Resolve Owner Session
+  // 4. Resolve Owner Session (and refresh Supabase session cookies cleanly via getAll/setAll)
   if (isSupabase) {
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      {
-        cookies: {
-          get(name: string) {
-            return request.cookies.get(name)?.value;
-          },
-          set(name: string, value: string, options) {
-            request.cookies.set({ name, value, ...options });
-            response = NextResponse.next({
-              request: {
-                headers: request.headers,
-              },
-            });
-            response.cookies.set({ name, value, ...options });
-          },
-          remove(name: string, options) {
-            request.cookies.set({ name, value: '', ...options });
-            response = NextResponse.next({
-              request: {
-                headers: request.headers,
-              },
-            });
-            response.cookies.set({ name, value: '', ...options });
-          },
+    const supabase = createServerClient(supabaseUrl!, supabaseAnonKey!, {
+      cookies: {
+        getAll() {
+          return request.cookies.getAll();
         },
-      }
-    );
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value }) => {
+            request.cookies.set(name, value);
+          });
+          response = NextResponse.next({
+            request,
+          });
+          cookiesToSet.forEach(({ name, value, options }) => {
+            response.cookies.set({
+              name,
+              value,
+              ...options,
+              path: options?.path ?? '/',
+              sameSite: options?.sameSite ?? 'lax',
+              secure: options?.secure ?? process.env.NODE_ENV === 'production',
+            });
+          });
+        },
+      },
+    });
 
     const {
       data: { user },
+      error: userError,
     } = await supabase.auth.getUser();
 
-    if (user) {
-      isOwnerAuthenticated = true;
+    if (!userError && user) {
       const { data: profile } = await supabase
         .from('profiles')
         .select('role, is_active')
@@ -99,7 +107,13 @@ export async function middleware(request: NextRequest) {
         .single();
 
       if (profile) {
-        isOwnerActive = profile.is_active !== false;
+        if (profile.is_active === false) {
+          isOwnerAuthenticated = true;
+          isOwnerActive = false;
+        } else {
+          isOwnerAuthenticated = true;
+          isOwnerActive = true;
+        }
       }
     }
   } else {
@@ -134,7 +148,6 @@ export async function middleware(request: NextRequest) {
       );
       if (decodedCust?.accountId && decodedCust.role === 'CUSTOMER') {
         isCustomerAuthenticated = true;
-        customerAccountId = decodedCust.accountId;
       }
     } catch {
       isCustomerAuthenticated = false;
@@ -144,9 +157,13 @@ export async function middleware(request: NextRequest) {
   // 6. Handle Public Auth Routes Redirection if already authenticated
   if (isPublicAuthRoute) {
     if (pathname === '/login' && isOwnerAuthenticated && isOwnerActive) {
-      return NextResponse.redirect(new URL('/dashboard', request.url));
+      const safeNext = sanitizeNextPath(request.nextUrl.searchParams.get('next'));
+      return NextResponse.redirect(new URL(safeNext || '/dashboard', request.url));
     }
-    if ((pathname === '/pelanggan/login' || pathname === '/pelanggan/register') && isCustomerAuthenticated) {
+    if (
+      (pathname === '/pelanggan/login' || pathname === '/pelanggan/register') &&
+      isCustomerAuthenticated
+    ) {
       return NextResponse.redirect(new URL('/pelanggan/portal', request.url));
     }
     return response;
@@ -196,13 +213,12 @@ export async function middleware(request: NextRequest) {
   if (!isOwnerAuthenticated) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json(
-        { success: false, error: 'Unauthorized: Sesi Owner tidak valid atau belum login.' },
+        { success: false, error: 'Sesi berakhir, silakan login lagi.' },
         { status: 401 }
       );
     }
-    const loginUrl = new URL('/login', request.url);
-    loginUrl.searchParams.set('next', pathname);
-    return NextResponse.redirect(loginUrl);
+    const target = `${pathname}${request.nextUrl.search || ''}`;
+    return NextResponse.redirect(new URL(buildLoginRedirectUrl(target), request.url));
   }
 
   // 12. Inactive Owner Protection

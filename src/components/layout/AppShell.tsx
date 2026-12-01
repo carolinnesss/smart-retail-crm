@@ -4,21 +4,61 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
+import { isKnownOwnerRoute } from '@/lib/auth/redirect';
 
 interface AppShellProps {
   children: React.ReactNode;
+  initialHasOwnerSession?: boolean;
 }
 
 const IDLE_TIMEOUT_MS = 8 * 60 * 60 * 1000; // 8 hours idle timeout for Owner
 
-export function AppShell({ children }: AppShellProps) {
+export function AppShell({ children, initialHasOwnerSession = false }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [hasOwnerSession, setHasOwnerSession] = useState<boolean>(initialHasOwnerSession);
+
+  useEffect(() => {
+    setHasOwnerSession(initialHasOwnerSession);
+  }, [initialHasOwnerSession]);
 
   const isLandingPage = pathname === '/';
-  const isLoginPage = pathname === '/login';
+  const isLoginPage = pathname === '/login' || pathname.startsWith('/kasir');
   const isPelangganRoute = pathname.startsWith('/pelanggan');
+  const isOwnerRoute = isKnownOwnerRoute(pathname);
+
+  const shouldHideOwnerShell =
+    isLandingPage || isLoginPage || isPelangganRoute || !isOwnerRoute || !hasOwnerSession;
+
+  // Verify active owner/staff session on owner routes so sidebar/header hide immediately on 401
+  useEffect(() => {
+    if (isLandingPage || isLoginPage || isPelangganRoute || !isOwnerRoute) {
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/auth/me')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const validOwner = Boolean(
+          data &&
+            data.success &&
+            (data.profile?.role === 'OWNER' || data.profile?.role === 'CASHIER')
+        );
+        setHasOwnerSession(validOwner);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHasOwnerSession(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname, isLandingPage, isLoginPage, isPelangganRoute, isOwnerRoute]);
 
   // Logout on session timeout (Owner POS idle timeout)
   const handleTimeoutLogout = useCallback(async () => {
@@ -27,12 +67,13 @@ export function AppShell({ children }: AppShellProps) {
     } catch {
       // ignore
     }
+    setHasOwnerSession(false);
     router.push('/login?error=timeout');
   }, [router]);
 
   // Idle Activity Listener for shared cashier POS terminals
   useEffect(() => {
-    if (isLandingPage || isLoginPage || isPelangganRoute) return;
+    if (shouldHideOwnerShell) return;
 
     let timeoutId: NodeJS.Timeout;
 
@@ -56,9 +97,9 @@ export function AppShell({ children }: AppShellProps) {
         window.removeEventListener(event, resetTimer);
       });
     };
-  }, [isLandingPage, isLoginPage, isPelangganRoute, handleTimeoutLogout]);
+  }, [shouldHideOwnerShell, handleTimeoutLogout]);
 
-  if (isLandingPage || isLoginPage || isPelangganRoute) {
+  if (shouldHideOwnerShell) {
     return <main className="min-h-screen">{children}</main>;
   }
 

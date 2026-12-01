@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import { SESSION_COOKIE_NAME } from '@/lib/auth/session';
-import { createServerClient } from '@supabase/ssr';
+import {
+  SESSION_COOKIE_NAME,
+  KASIR_SESSION_COOKIE_NAME,
+  CUSTOMER_SESSION_COOKIE_NAME,
+} from '@/lib/auth/session';
+import { createServerClient, type CookieOptions } from '@supabase/ssr';
 
 export async function POST(request: NextRequest) {
   try {
-    const response = NextResponse.json({
-      success: true,
-      message: 'Berhasil keluar (logout).',
-    });
+    const pendingCookies: Array<{ name: string; value: string; options: CookieOptions }> = [];
 
     // 1. Supabase Mode Logout
     if (isSupabaseConfigured()) {
@@ -17,14 +18,13 @@ export async function POST(request: NextRequest) {
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
         {
           cookies: {
-            get(name: string) {
-              return request.cookies.get(name)?.value;
+            getAll() {
+              return request.cookies.getAll();
             },
-            set(name: string, value: string, options) {
-              response.cookies.set({ name, value, ...options });
-            },
-            remove(name: string, options) {
-              response.cookies.set({ name, value: '', ...options });
+            setAll(cookiesToSet) {
+              cookiesToSet.forEach(({ name, value, options }) => {
+                pendingCookies.push({ name, value, options });
+              });
             },
           },
         }
@@ -32,14 +32,36 @@ export async function POST(request: NextRequest) {
       await supabase.auth.signOut();
     }
 
-    // 2. Clear Mock Session Cookie
-    response.cookies.set({
-      name: SESSION_COOKIE_NAME,
-      value: '',
-      httpOnly: true,
-      path: '/',
-      maxAge: 0,
+    const response = NextResponse.json({
+      success: true,
+      message: 'Berhasil keluar (logout).',
     });
+
+    pendingCookies.forEach(({ name, value, options }) => {
+      response.cookies.set({
+        name,
+        value,
+        ...options,
+        path: options?.path ?? '/',
+        sameSite: options?.sameSite ?? 'lax',
+        secure: options?.secure ?? process.env.NODE_ENV === 'production',
+      });
+    });
+
+    // 2. Clear Mock & Legacy Session Cookies
+    [SESSION_COOKIE_NAME, KASIR_SESSION_COOKIE_NAME, CUSTOMER_SESSION_COOKIE_NAME].forEach(
+      (cookieName) => {
+        response.cookies.set({
+          name: cookieName,
+          value: '',
+          httpOnly: true,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 0,
+        });
+      }
+    );
 
     return response;
   } catch (error: any) {

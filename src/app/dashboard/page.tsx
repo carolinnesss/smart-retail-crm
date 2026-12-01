@@ -25,7 +25,7 @@ export const revalidate = 0; // Fresh on every request
 export default async function SmartDashboardPage() {
   const session = await getServerSession();
   if (!session) {
-    redirect('/kasir/login?next=/dashboard');
+    redirect('/login?next=/dashboard');
   }
   if (session.profile.role === 'CUSTOMER') {
     redirect('/pelanggan/portal');

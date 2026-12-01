@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   X,
   CreditCard,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ICustomer } from '@/lib/types';
 import { formatIDR } from '@/lib/formatters';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
 
 interface DebtPaymentModalProps {
   isOpen: boolean;
@@ -28,6 +30,7 @@ export function DebtPaymentModal({
   customer,
   onSuccess,
 }: DebtPaymentModalProps) {
+  const router = useRouter();
   const [amountInput, setAmountInput] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'transfer'>('cash');
   const [notes, setNotes] = useState<string>('');
@@ -90,6 +93,12 @@ export function DebtPaymentModal({
           notes: fullNotes,
         }),
       });
+
+      if (res.status === 401) {
+        setErrorMessage(SESSION_EXPIRED_MESSAGE);
+        router.replace(buildLoginRedirectUrl('/pos'));
+        return;
+      }
 
       const json = await res.json();
       if (!res.ok || !json.success) {

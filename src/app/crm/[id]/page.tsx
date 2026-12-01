@@ -30,6 +30,8 @@ import {
 import { formatIDR, formatDate } from '@/lib/formatters';
 import { CustomerModal } from '@/components/crm/CustomerModal';
 import { DebtPaymentModal } from '@/components/crm/DebtPaymentModal';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
+import { SessionExpiredCard } from '@/components/auth/SessionExpiredCard';
 
 export default function CustomerProfilePage() {
   const params = useParams();
@@ -41,6 +43,7 @@ export default function CustomerProfilePage() {
   const [debtPayments, setDebtPayments] = useState<IDebtPayment[]>([]);
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'transactions' | 'debt'>('transactions');
 
   // Modals
@@ -56,6 +59,12 @@ export default function CustomerProfilePage() {
         fetch(`/api/transactions?customer_id=${customerId}`),
         fetch(`/api/debt?customer_id=${customerId}`),
       ]);
+
+      if (resCust.status === 401 || resTx.status === 401 || resDebt.status === 401) {
+        setSessionExpired(true);
+        router.replace(buildLoginRedirectUrl(`/crm/${customerId}`));
+        return;
+      }
 
       const dataCust = await resCust.json();
       const dataTx = await resTx.json();
@@ -75,7 +84,7 @@ export default function CustomerProfilePage() {
     } finally {
       setIsLoading(false);
     }
-  }, [customerId]);
+  }, [customerId, router]);
 
   useEffect(() => {
     loadCustomerData();
@@ -85,6 +94,10 @@ export default function CustomerProfilePage() {
   const totalLifetimeSpent = useMemo(() => {
     return transactions.reduce((acc, tx) => acc + (tx.final_amount || 0), 0);
   }, [transactions]);
+
+  if (sessionExpired) {
+    return <SessionExpiredCard currentPath={`/crm/${customerId}`} message={SESSION_EXPIRED_MESSAGE} />;
+  }
 
   if (isLoading && !customer) {
     return (

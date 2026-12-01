@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { KeyRound, CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
+import { buildLoginRedirectUrl, SESSION_EXPIRED_MESSAGE } from '@/lib/auth/redirect';
 
 export default function ChangePasswordPage() {
   const router = useRouter();
@@ -36,6 +37,13 @@ export default function ChangePasswordPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ new_password: newPassword }),
       });
+
+      if (res.status === 401) {
+        setError(SESSION_EXPIRED_MESSAGE);
+        setLoading(false);
+        router.replace(buildLoginRedirectUrl('/change-password'));
+        return;
+      }
 
       const data = await res.json();
 
