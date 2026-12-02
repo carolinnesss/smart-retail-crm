@@ -27,9 +27,15 @@ import {
   Store,
   ArrowRight,
   Calculator,
+  ClipboardList,
+  ExternalLink,
 } from 'lucide-react';
 import { formatIDR, formatDate, formatDecimalQty } from '@/lib/formatters';
-import { CustomerType } from '@/lib/types';
+import {
+  CustomerType,
+  ICustomerOrder,
+  OrderStatus,
+} from '@/lib/types';
 import {
   ICustomerCatalogItem,
   ICustomerStoreContact,
@@ -81,8 +87,41 @@ interface Transaction {
   items?: TransactionItem[];
 }
 
-type PortalTab = 'overview' | 'catalog' | 'estimate';
+type PortalTab = 'overview' | 'catalog' | 'estimate' | 'orders';
 type StockFilter = 'ALL' | 'AVAILABLE' | 'LOW_STOCK';
+
+const ORDER_STATUS_BADGE: Record<
+  OrderStatus,
+  { label: string; className: string }
+> = {
+  BARU: {
+    label: 'BARU',
+    className: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  DIPROSES: {
+    label: 'DIPROSES',
+    className: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  SELESAI: {
+    label: 'SELESAI',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  DIBATALKAN: {
+    label: 'DIBATALKAN',
+    className: 'bg-rose-50 text-rose-700 border-rose-200',
+  },
+};
+
+function OrderStatusBadge({ status }: { status: OrderStatus }) {
+  const cfg = ORDER_STATUS_BADGE[status] || ORDER_STATUS_BADGE.BARU;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${cfg.className}`}
+    >
+      {cfg.label}
+    </span>
+  );
+}
 
 function EstimationQtyInput({
   value,
@@ -150,6 +189,7 @@ export default function PelangganPortalPage() {
   const router = useRouter();
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [orders, setOrders] = useState<ICustomerOrder[]>([]);
   const [expandedInvoice, setExpandedInvoice] = useState<string | null>(null);
 
   // Catalog & Estimation State
@@ -168,6 +208,14 @@ export default function PelangganPortalPage() {
   const [estimateNotes, setEstimateNotes] = useState('');
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState(false);
+
+  // Order Submission & Confirmation State
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [orderConfirmation, setOrderConfirmation] = useState<{
+    orderNumber: string;
+    waLink: string;
+  } | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -188,15 +236,17 @@ export default function PelangganPortalPage() {
       setCatalogError(null);
 
       try {
-        const [resProfile, resTx, resCatalog] = await Promise.all([
+        const [resProfile, resTx, resCatalog, resOrders] = await Promise.all([
           fetch('/api/pelanggan/portal/me'),
           fetch('/api/pelanggan/portal/transactions'),
           fetch('/api/pelanggan/portal/catalog').catch(() => null),
+          fetch('/api/pelanggan/orders').catch(() => null),
         ]);
 
         if (
           resProfile.status === 401 ||
-          (resCatalog && resCatalog.status === 401)
+          (resCatalog && resCatalog.status === 401) ||
+          (resOrders && resOrders.status === 401)
         ) {
           router.push('/pelanggan/login');
           return;
@@ -215,6 +265,13 @@ export default function PelangganPortalPage() {
 
         if (dataTx.success) {
           setTransactions(dataTx.data || []);
+        }
+
+        if (resOrders && resOrders.ok) {
+          const dataOrders = await resOrders.json();
+          if (dataOrders.success && Array.isArray(dataOrders.data)) {
+            setOrders(dataOrders.data);
+          }
         }
 
         if (resCatalog && resCatalog.ok) {
@@ -388,33 +445,6 @@ export default function PelangganPortalPage() {
     estimateNotes,
   ]);
 
-  const estimateWaLink = useMemo(() => {
-    if (estimationItems.length === 0 || !storeWaTarget) return '';
-    return buildCustomerEstimateWhatsAppLink({
-      storePhone: storeWaTarget,
-      storeName,
-      ownerName,
-      customerName: profile?.name || 'Pelanggan',
-      customerWhatsapp: profile?.whatsapp_number,
-      customerType,
-      items: estimationItems,
-      paymentPlan,
-      remainingCredit: profile?.remaining_credit || 0,
-      notes: estimateNotes,
-    });
-  }, [
-    estimationItems,
-    storeWaTarget,
-    storeName,
-    ownerName,
-    profile?.name,
-    profile?.whatsapp_number,
-    profile?.remaining_credit,
-    customerType,
-    paymentPlan,
-    estimateNotes,
-  ]);
-
   const handleAddOrAdjustCatalog = (
     product: ICustomerCatalogItem,
     delta: number
@@ -459,6 +489,149 @@ export default function PelangganPortalPage() {
       setActionNotice(
         'Browser tidak mengizinkan salin otomatis. Silakan kirim langsung via WhatsApp.'
       );
+    }
+  };
+
+  const handleSubmitOrderAndWhatsApp = async () => {
+    if (estimationItems.length === 0 || submittingOrder) return;
+
+    setOrderError(null);
+    setActionNotice(null);
+
+    // Open blank window synchronously in click handler to avoid popup blockers
+    const waWindow = storeWaTarget ? window.open('about:blank', '_blank') : null;
+    if (waWindow) {
+      try {
+        waWindow.opener = null;
+        waWindow.document.title = 'Menyiapkan WhatsApp...';
+        waWindow.document.body.innerHTML =
+          '<p style="font-family:sans-serif;padding:24px;color:#334155;">Menyimpan pesanan Anda dan mengarahkan ke WhatsApp...</p>';
+      } catch {
+        // Ignore cross-origin restrictions
+      }
+    }
+
+    setSubmittingOrder(true);
+
+    try {
+      const res = await fetch('/api/pelanggan/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payment_method: paymentPlan,
+          catatan: estimateNotes.trim() || null,
+          items: estimationItems.map((it) => ({
+            product_id: it.product.id,
+            qty: it.quantity,
+          })),
+        }),
+      });
+
+      if (res.status === 401) {
+        if (waWindow && !waWindow.closed) waWindow.close();
+        router.push('/pelanggan/login');
+        return;
+      }
+
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.data) {
+        if (waWindow && !waWindow.closed) waWindow.close();
+        setOrderError(
+          data.error || 'Gagal menyimpan pesanan. Silakan periksa kembali daftar belanja Anda.'
+        );
+        return;
+      }
+
+      const savedOrder = data.data as ICustomerOrder;
+      const catalogById = new Map(catalogProducts.map((p) => [p.id, p]));
+      const itemsForMessage: IEstimationItem[] = (savedOrder.items || []).map((it) => {
+        const matchedCatalog = catalogById.get(it.product_id);
+        const unitSavings =
+          matchedCatalog && matchedCatalog.price_type === 'wholesale'
+            ? matchedCatalog.unit_savings
+            : 0;
+        return {
+          product: matchedCatalog
+            ? {
+                ...matchedCatalog,
+                applied_price: it.unit_price,
+              }
+            : {
+                id: it.product_id,
+                sku: '',
+                name: it.product_name,
+                category: '',
+                unit: it.unit,
+                stock_quantity: it.qty,
+                min_stock_alert: 0,
+                stock_status: 'TERSEDIA',
+                applied_price: it.unit_price,
+                retail_price: it.unit_price,
+                price_type: isWholesaleTier ? 'wholesale' : 'retail',
+                unit_savings: 0,
+              },
+          quantity: it.qty,
+          line_subtotal: it.subtotal,
+          line_savings: Math.round(it.qty * unitSavings),
+        };
+      });
+
+      const waLinkWithOrder = storeWaTarget
+        ? buildCustomerEstimateWhatsAppLink({
+            orderNumber: savedOrder.order_number,
+            storePhone: storeWaTarget,
+            storeName,
+            ownerName,
+            customerName: profile?.name || 'Pelanggan',
+            customerWhatsapp: profile?.whatsapp_number,
+            customerType,
+            items: itemsForMessage.length > 0 ? itemsForMessage : estimationItems,
+            paymentPlan: savedOrder.payment_method,
+            remainingCredit: profile?.remaining_credit || 0,
+            notes: savedOrder.catatan || undefined,
+          })
+        : '';
+
+      if (waWindow && !waWindow.closed) {
+        if (waLinkWithOrder) {
+          waWindow.location.href = waLinkWithOrder;
+        } else {
+          waWindow.close();
+        }
+      }
+
+      setOrders((prev) => [
+        savedOrder,
+        ...prev.filter((o) => o.id !== savedOrder.id),
+      ]);
+
+      // Clear cart & estimation draft on success
+      setEstimationItems([]);
+      setEstimateNotes('');
+      setPaymentPlan('TUNAI');
+      if (draftStorageKey && typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.removeItem(draftStorageKey);
+        } catch {
+          // ignore
+        }
+      }
+
+      setOrderConfirmation({
+        orderNumber: savedOrder.order_number,
+        waLink: waLinkWithOrder,
+      });
+      setActiveTab('overview');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } catch {
+      if (waWindow && !waWindow.closed) waWindow.close();
+      setOrderError(
+        'Gagal menghubungi server untuk menyimpan pesanan. Daftar belanja Anda tetap tersimpan.'
+      );
+    } finally {
+      setSubmittingOrder(false);
     }
   };
 
@@ -535,35 +708,35 @@ export default function PelangganPortalPage() {
           </div>
         </div>
 
-        {/* 3-Tab Switcher */}
+        {/* 4-Tab Switcher */}
         <div className="px-4 md:px-6 pb-3">
-          <div className="grid grid-cols-3 gap-1 md:gap-2 bg-slate-100 p-1 rounded-xl">
+          <div className="grid grid-cols-4 gap-1 md:gap-2 bg-slate-100 p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('overview')}
-              className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
+              className={`py-2 px-1.5 sm:px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
                 activeTab === 'overview'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <CreditCard className="w-3.5 h-3.5 shrink-0" />
-              <span>Ringkasan</span>
+              <span className="truncate">Ringkasan</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('catalog')}
-              className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
+              className={`py-2 px-1.5 sm:px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
                 activeTab === 'catalog'
                   ? 'bg-white text-emerald-700 shadow-sm'
                   : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-              <span>Katalog</span>
+              <span className="truncate">Katalog</span>
               {catalogProducts.length > 0 && (
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                   {catalogProducts.length}
                 </span>
               )}
@@ -572,23 +745,81 @@ export default function PelangganPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('estimate')}
-              className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
+              className={`py-2 px-1.5 sm:px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
                 activeTab === 'estimate'
                   ? 'bg-white text-emerald-700 shadow-sm'
                   : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <Calculator className="w-3.5 h-3.5 shrink-0" />
-              <span>Estimasi</span>
+              <span className="truncate">Estimasi</span>
               {estimationSummary.itemCount > 0 && (
                 <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-600 text-white">
                   {estimationSummary.itemCount}
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('orders')}
+              className={`py-2 px-1.5 sm:px-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
+                activeTab === 'orders'
+                  ? 'bg-white text-emerald-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Pesanan</span>
+              {orders.length > 0 && (
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                  {orders.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
       </header>
+
+      {/* Order Confirmation Banner */}
+      {orderConfirmation && (
+        <div className="mx-4 md:mx-6 mt-4 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-extrabold">
+                Pesanan {orderConfirmation.orderNumber} terkirim. Menunggu konfirmasi pemilik toko.
+              </p>
+              <p className="text-[11px] text-emerald-700">
+                Jika jendela WhatsApp tidak terbuka otomatis, gunakan tombol di samping untuk mengirim pesan ke pemilik toko.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            {orderConfirmation.waLink && (
+              <a
+                href={orderConfirmation.waLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs transition-colors"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Buka WhatsApp</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setOrderConfirmation(null)}
+              className="p-1.5 text-emerald-600 hover:text-emerald-900 hover:bg-emerald-100 rounded-lg"
+              title="Tutup notifikasi"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* General Error state */}
       {error && (
@@ -754,11 +985,92 @@ export default function PelangganPortalPage() {
             </div>
           </div>
 
-          {/* History Header */}
+          {/* Pesanan Saya Card (Max 3 Terbaru) */}
+          <div className="px-4 md:px-6 mt-1 mb-4">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                  <ClipboardList className="w-4 h-4 text-emerald-600" />
+                  <span>Pesanan Saya ({orders.length})</span>
+                </div>
+                {orders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('orders')}
+                    className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline inline-flex items-center gap-1"
+                  >
+                    <span>Lihat semua</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {orders.length === 0 ? (
+                <div className="px-4 py-6 text-center text-xs text-slate-400">
+                  Belum ada pesanan yang dikirim dari portal.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {orders.slice(0, 3).map((ord) => {
+                    const firstNames = (ord.items || [])
+                      .slice(0, 2)
+                      .map(
+                        (it) =>
+                          `${it.product_name} (${formatDecimalQty(it.qty, it.unit)})`
+                      )
+                      .join(', ');
+                    const extraCount = Math.max(0, (ord.items?.length || 0) - 2);
+
+                    return (
+                      <div
+                        key={ord.id}
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-slate-50/70 transition-colors"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-extrabold text-slate-900">
+                              {ord.order_number}
+                            </span>
+                            <OrderStatusBadge status={ord.status} />
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                              {ord.payment_method}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 truncate">
+                            {firstNames}
+                            {extraCount > 0 ? ` +${extraCount} item lainnya` : ''}
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {formatDate(ord.created_at)}
+                          </p>
+                        </div>
+
+                        <div className="text-left sm:text-right shrink-0">
+                          <span className="text-[10px] text-slate-400 block">
+                            Total Pesanan
+                          </span>
+                          <span className="text-sm font-black text-emerald-700">
+                            {formatIDR(ord.total)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* History Header (Transaksi Selesai di Toko) */}
           <div className="px-4 md:px-6 mt-1">
-            <div className="bg-white p-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 flex items-center gap-2">
-              <Receipt className="w-4 h-4 text-emerald-600" />
-              <span>Riwayat Belanja ({transactions.length})</span>
+            <div className="bg-white p-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-emerald-600" />
+                <span>Riwayat Belanja ({transactions.length})</span>
+              </div>
+              <span className="text-[10px] font-medium text-slate-400">
+                Transaksi selesai di toko
+              </span>
             </div>
           </div>
 
@@ -1412,20 +1724,56 @@ export default function PelangganPortalPage() {
                   </div>
                 )}
 
+                {orderError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2 font-medium">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{orderError}</span>
+                  </div>
+                )}
+
                 <div className="space-y-2 pt-1">
-                  {estimateWaLink ? (
-                    <a
-                      href={estimateWaLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition-colors"
+                  {storeWaTarget ? (
+                    <button
+                      type="button"
+                      onClick={handleSubmitOrderAndWhatsApp}
+                      disabled={submittingOrder}
+                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition-colors"
                     >
-                      <MessageCircle className="w-4 h-4" />
-                      <span>Kirim Estimasi ke WhatsApp Pemilik Toko</span>
-                    </a>
+                      {submittingOrder ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Menyimpan Pesanan...</span>
+                        </>
+                      ) : (
+                        <>
+                          <MessageCircle className="w-4 h-4" />
+                          <span>Kirim Estimasi ke WhatsApp Pemilik Toko</span>
+                        </>
+                      )}
+                    </button>
                   ) : (
-                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 text-center">
-                      Nomor WhatsApp pemilik toko belum tersedia. Gunakan tombol salin di bawah untuk mengirim manual.
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={handleSubmitOrderAndWhatsApp}
+                        disabled={submittingOrder}
+                        className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition-colors"
+                      >
+                        {submittingOrder ? (
+                          <>
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                            <span>Menyimpan Pesanan...</span>
+                          </>
+                        ) : (
+                          <>
+                            <ClipboardList className="w-4 h-4" />
+                            <span>Simpan Pesanan</span>
+                          </>
+                        )}
+                      </button>
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 text-center">
+                        Nomor WhatsApp pemilik toko belum tersedia. Pesanan tetap disimpan dan Anda dapat menyalin teks di bawah.
+                      </div>
                     </div>
                   )}
 
@@ -1451,6 +1799,125 @@ export default function PelangganPortalPage() {
                 </div>
               </div>
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 4: PESANAN PELANGGAN ==================== */}
+      {activeTab === 'orders' && (
+        <div className="px-4 md:px-6 py-4 space-y-3 md:space-y-4 flex-1">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <ClipboardList className="w-4 h-4 text-emerald-600" />
+                <span>Daftar Pesanan Saya ({orders.length})</span>
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Pantau status pesanan yang dikirim melalui portal sebelum diproses di kasir toko.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('catalog')}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Buat Pesanan Baru</span>
+            </button>
+          </div>
+
+          {orders.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                <ClipboardList className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-800">
+                  Belum Ada Pesanan
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Tambahkan barang di Katalog lalu kirim estimasi ke WhatsApp pemilik toko untuk membuat pesanan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('catalog')}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
+              >
+                <span>Buka Katalog Produk</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4 items-start">
+              {orders.map((ord) => (
+                <div
+                  key={ord.id}
+                  className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-extrabold text-slate-900 text-sm">
+                          {ord.order_number}
+                        </span>
+                        <OrderStatusBadge status={ord.status} />
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {formatDate(ord.created_at)}
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 uppercase">
+                      {ord.payment_method}
+                    </span>
+                  </div>
+
+                  {/* Order Items */}
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Detail Barang ({ord.items?.length || 0} item)
+                    </span>
+                    <div className="divide-y divide-slate-100 bg-slate-50/70 rounded-xl border border-slate-100 px-3">
+                      {(ord.items || []).map((item) => (
+                        <div
+                          key={item.id}
+                          className="py-2 flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-800 block">
+                              {item.product_name}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              {formatDecimalQty(item.qty, item.unit)} x{' '}
+                              {formatIDR(item.unit_price)}
+                            </span>
+                          </div>
+                          <span className="font-bold text-slate-800 shrink-0">
+                            {formatIDR(item.subtotal)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {ord.catatan && (
+                    <div className="p-2.5 rounded-xl bg-amber-50/60 border border-amber-100 text-[11px] text-slate-700">
+                      <span className="font-bold text-slate-800">Catatan: </span>
+                      {ord.catatan}
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                    <span className="text-slate-500 font-semibold">
+                      Total Pesanan
+                    </span>
+                    <span className="text-base font-black text-emerald-700">
+                      {formatIDR(ord.total)}
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

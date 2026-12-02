@@ -418,6 +418,7 @@ export function summarizeEstimation(
  * Builds human-readable WhatsApp order estimation text addressed to the store owner.
  */
 export function buildCustomerEstimateMessage(params: {
+  orderNumber?: string;
   storeName: string;
   ownerName?: string;
   customerName: string;
@@ -473,10 +474,13 @@ export function buildCustomerEstimateMessage(params: {
     ? `Halo ${params.ownerName} (${params.storeName}),`
     : `Halo Pemilik ${params.storeName},`;
 
+  const orderHeaderLine = params.orderNumber
+    ? `Saya ingin mengirimkan *Pesanan (${params.orderNumber})* dari Portal Pelanggan:\n• No. Pesanan: *${params.orderNumber}*\n`
+    : `Saya ingin mengirimkan *Estimasi Belanja* dari Portal Pelanggan:\n`;
+
   return `${ownerGreeting}
 
-Saya ingin mengirimkan *Estimasi Belanja* dari Portal Pelanggan:
-• Nama: *${params.customerName}*${
+${orderHeaderLine}• Nama: *${params.customerName}*${
     params.customerWhatsapp ? `\n• WhatsApp: ${params.customerWhatsapp}` : ''
   }
 • Kategori Harga: *${tierLabel}*
@@ -494,6 +498,7 @@ Mohon konfirmasi ketersediaan barang dan waktu pengambilan/pengantaran. Terima k
  * Generates an encoded, sanitized WhatsApp link to send the customer estimation to the store owner.
  */
 export function buildCustomerEstimateWhatsAppLink(params: {
+  orderNumber?: string;
   storePhone: string;
   storeName: string;
   ownerName?: string;

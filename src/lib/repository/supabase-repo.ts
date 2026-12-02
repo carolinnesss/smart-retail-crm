@@ -22,11 +22,20 @@ import {
   RegisterCustomerAccountInput,
   ApproveCustomerAccountInput,
   RejectCustomerAccountInput,
+  ICustomerOrder,
+  ICustomerOrderItem,
+  CreateCustomerOrderInput,
 } from '../types';
 import { getSupabaseClient } from '../supabase';
 import { calculateRestockPredictions } from '../ewma-radar';
 import { roundQuantity } from '../pricing';
 import { normalizeIndonesianPhone } from '../whatsapp';
+import {
+  computeNextOrderSequence,
+  formatCustomerOrderNumber,
+  getOrderDateStamp,
+  prepareCustomerOrder,
+} from '../customer-orders';
 
 export class SupabaseDataRepository implements IDataRepository {
   private client: SupabaseClient;
@@ -619,5 +628,158 @@ export class SupabaseDataRepository implements IDataRepository {
     }
 
     return updatedAccount as ICustomerAccount;
+  }
+
+  // --- Customer Orders (Portal Pelanggan) ---
+  public async createCustomerOrder(
+    input: CreateCustomerOrderInput
+  ): Promise<ICustomerOrder> {
+    const uniqueProductIds = Array.from(
+      new Set((input.items || []).map((it) => it.product_id).filter(Boolean))
+    );
+
+    const [customer, activeNewCountRes, productsRes] = await Promise.all([
+      this.getCustomerById(input.customer_id),
+      this.client
+        .from('orders')
+        .select('id', { count: 'exact', head: true })
+        .eq('customer_id', input.customer_id)
+        .eq('status', 'BARU'),
+      uniqueProductIds.length > 0
+        ? this.client.from('products').select('*').in('id', uniqueProductIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    if (activeNewCountRes.error) {
+      throw new Error(`Gagal memeriksa antrean pesanan: ${activeNewCountRes.error.message}`);
+    }
+    if (productsRes.error) {
+      throw new Error(`Gagal memuat data produk: ${productsRes.error.message}`);
+    }
+
+    const prepared = prepareCustomerOrder({
+      customer,
+      products: ((productsRes.data || []) as IProduct[]).map((p) => ({
+        ...p,
+        retail_price: Number(p.retail_price),
+        wholesale_price: Number(p.wholesale_price),
+        stock_quantity: Number(p.stock_quantity),
+        min_stock_alert: Number(p.min_stock_alert),
+      })),
+      activeNewOrdersCount: activeNewCountRes.count || 0,
+      input,
+    });
+
+    const dateStamp = getOrderDateStamp();
+    let insertedOrder: any = null;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data: existingNums, error: numErr } = await this.client
+        .from('orders')
+        .select('order_number')
+        .like('order_number', `PSN-${dateStamp}-%`);
+
+      if (numErr) {
+        throw new Error(`Gagal membuat nomor pesanan: ${numErr.message}`);
+      }
+
+      const nextSeq =
+        computeNextOrderSequence(
+          (existingNums || []).map((r: any) => r.order_number),
+          dateStamp
+        ) + attempt;
+      const orderNumber = formatCustomerOrderNumber(dateStamp, nextSeq);
+
+      const { data, error } = await this.client
+        .from('orders')
+        .insert({
+          order_number: orderNumber,
+          customer_id: input.customer_id,
+          status: 'BARU',
+          payment_method: prepared.payment_method,
+          total: prepared.total,
+          catatan: prepared.catatan,
+        })
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        insertedOrder = data;
+        break;
+      }
+
+      // Retry on unique constraint collision (23505)
+      if (error?.code !== '23505' || attempt === 2) {
+        throw new Error(`Gagal menyimpan pesanan: ${error?.message || 'Unknown error'}`);
+      }
+    }
+
+    const itemsPayload = prepared.items.map((it) => ({
+      order_id: insertedOrder.id,
+      product_id: it.product_id,
+      product_name: it.product_name,
+      unit: it.unit,
+      qty: it.qty,
+      unit_price: it.unit_price,
+      subtotal: it.subtotal,
+    }));
+
+    const { data: insertedItems, error: itemsError } = await this.client
+      .from('order_items')
+      .insert(itemsPayload)
+      .select('*');
+
+    if (itemsError) {
+      await this.client.from('orders').delete().eq('id', insertedOrder.id);
+      throw new Error(`Gagal menyimpan rincian barang pesanan: ${itemsError.message}`);
+    }
+
+    return {
+      ...insertedOrder,
+      total: Number(insertedOrder.total),
+      items: (insertedItems || []).map((it: any) => ({
+        ...it,
+        qty: Number(it.qty),
+        unit_price: Number(it.unit_price),
+        subtotal: Number(it.subtotal),
+      })) as ICustomerOrderItem[],
+    } as ICustomerOrder;
+  }
+
+  public async getCustomerOrders(customer_id: string): Promise<ICustomerOrder[]> {
+    const { data, error } = await this.client
+      .from('orders')
+      .select('*, order_items(*)')
+      .eq('customer_id', customer_id)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new Error(`Gagal memuat daftar pesanan: ${error.message}`);
+    }
+
+    return (data || []).map((row: any) => ({
+      id: row.id,
+      order_number: row.order_number,
+      customer_id: row.customer_id,
+      status: row.status,
+      payment_method: row.payment_method,
+      total: Number(row.total),
+      catatan: row.catatan ?? null,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      items: Array.isArray(row.order_items)
+        ? row.order_items.map((it: any) => ({
+            id: it.id,
+            order_id: it.order_id,
+            product_id: it.product_id,
+            product_name: it.product_name,
+            unit: it.unit,
+            qty: Number(it.qty),
+            unit_price: Number(it.unit_price),
+            subtotal: Number(it.subtotal),
+            created_at: it.created_at,
+          }))
+        : [],
+    })) as ICustomerOrder[];
   }
 }

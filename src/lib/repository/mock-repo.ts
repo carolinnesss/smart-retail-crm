@@ -21,6 +21,9 @@ import {
   RegisterCustomerAccountInput,
   ApproveCustomerAccountInput,
   RejectCustomerAccountInput,
+  ICustomerOrder,
+  ICustomerOrderItem,
+  CreateCustomerOrderInput,
 } from '../types';
 import {
   INITIAL_CUSTOMERS,
@@ -36,6 +39,12 @@ import { checkCreditLimit, processDebtInstallment } from '../credit-guard';
 import { validateGuestCheckoutRules } from '../guest-rules';
 import { roundQuantity } from '../pricing';
 import { normalizeIndonesianPhone } from '../whatsapp';
+import {
+  computeNextOrderSequence,
+  formatCustomerOrderNumber,
+  getOrderDateStamp,
+  prepareCustomerOrder,
+} from '../customer-orders';
 
 const globalRepo = globalThis as unknown as { __mockRepoInstance?: MockDataRepository };
 
@@ -48,6 +57,7 @@ export class MockDataRepository implements IDataRepository {
   private transactions: ITransaction[];
   private debtLedger: IDebtLedger[];
   private customerAccounts: ICustomerAccount[] = [];
+  private orders: ICustomerOrder[] = [];
 
   private constructor() {
     this.settings = JSON.parse(JSON.stringify(INITIAL_STORE_SETTINGS));
@@ -56,6 +66,7 @@ export class MockDataRepository implements IDataRepository {
     this.transactions = JSON.parse(JSON.stringify(INITIAL_TRANSACTIONS));
     this.debtLedger = JSON.parse(JSON.stringify(INITIAL_DEBT_LEDGER));
     this.customerAccounts = JSON.parse(JSON.stringify(INITIAL_CUSTOMER_ACCOUNTS));
+    this.orders = [];
   }
 
   public static getInstance(): MockDataRepository {
@@ -73,6 +84,7 @@ export class MockDataRepository implements IDataRepository {
     this.transactions = JSON.parse(JSON.stringify(INITIAL_TRANSACTIONS));
     this.debtLedger = JSON.parse(JSON.stringify(INITIAL_DEBT_LEDGER));
     this.customerAccounts = JSON.parse(JSON.stringify(INITIAL_CUSTOMER_ACCOUNTS));
+    this.orders = [];
   }
 
   // --- Store Settings ---
@@ -774,5 +786,72 @@ export class MockDataRepository implements IDataRepository {
 
     this.customerAccounts[accountIndex] = updatedAccount;
     return { ...updatedAccount };
+  }
+
+  // --- Customer Orders (Portal Pelanggan) ---
+  public async createCustomerOrder(
+    input: CreateCustomerOrderInput
+  ): Promise<ICustomerOrder> {
+    const customer = this.customers.find((c) => c.id === input.customer_id) || null;
+    const activeNewOrdersCount = this.orders.filter(
+      (o) => o.customer_id === input.customer_id && o.status === 'BARU'
+    ).length;
+
+    const prepared = prepareCustomerOrder({
+      customer,
+      products: this.products,
+      activeNewOrdersCount,
+      input,
+    });
+
+    const now = new Date().toISOString();
+    const dateStamp = getOrderDateStamp();
+    const nextSeq = computeNextOrderSequence(
+      this.orders.map((o) => o.order_number),
+      dateStamp
+    );
+    const orderNumber = formatCustomerOrderNumber(dateStamp, nextSeq);
+    const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const orderItems: ICustomerOrderItem[] = prepared.items.map((it, idx) => ({
+      id: `oi-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      order_id: orderId,
+      product_id: it.product_id,
+      product_name: it.product_name,
+      unit: it.unit,
+      qty: it.qty,
+      unit_price: it.unit_price,
+      subtotal: it.subtotal,
+      created_at: now,
+    }));
+
+    const newOrder: ICustomerOrder = {
+      id: orderId,
+      order_number: orderNumber,
+      customer_id: input.customer_id,
+      status: 'BARU',
+      payment_method: prepared.payment_method,
+      total: prepared.total,
+      catatan: prepared.catatan,
+      items: orderItems,
+      created_at: now,
+      updated_at: now,
+    };
+
+    this.orders.unshift(newOrder);
+    return {
+      ...newOrder,
+      items: orderItems.map((it) => ({ ...it })),
+    };
+  }
+
+  public async getCustomerOrders(customer_id: string): Promise<ICustomerOrder[]> {
+    return this.orders
+      .filter((o) => o.customer_id === customer_id)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .map((o) => ({
+        ...o,
+        items: o.items.map((it) => ({ ...it })),
+      }));
   }
 }

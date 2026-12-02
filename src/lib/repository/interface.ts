@@ -14,6 +14,8 @@ import {
   RegisterCustomerAccountInput,
   ApproveCustomerAccountInput,
   RejectCustomerAccountInput,
+  ICustomerOrder,
+  CreateCustomerOrderInput,
 } from '../types';
 
 export interface CustomerFilter {
@@ -75,6 +77,10 @@ export interface IDataRepository {
   registerCustomerAccount(data: RegisterCustomerAccountInput): Promise<ICustomerAccount>;
   approveCustomerAccount(input: ApproveCustomerAccountInput): Promise<{ account: ICustomerAccount; customer: ICustomer }>;
   rejectCustomerAccount(input: RejectCustomerAccountInput): Promise<ICustomerAccount>;
+
+  // Customer Orders (Self-service portal estimation checkout)
+  createCustomerOrder(input: CreateCustomerOrderInput): Promise<ICustomerOrder>;
+  getCustomerOrders(customer_id: string): Promise<ICustomerOrder[]>;
 
   // Optional reset method for testing / demo reset
   resetMockData?(): Promise<void>;

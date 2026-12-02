@@ -243,3 +243,43 @@ export interface IAuditLog {
   new_value?: Record<string, any> | null;
   created_at: string;
 }
+
+export type OrderStatus = 'BARU' | 'DIPROSES' | 'SELESAI' | 'DIBATALKAN';
+export type OrderPaymentMethod = 'TUNAI' | 'KASBON';
+
+export interface ICustomerOrderItem {
+  id: string;
+  order_id: string;
+  product_id: string;
+  product_name: string;
+  unit: string;
+  qty: number;
+  unit_price: number;
+  subtotal: number;
+  created_at?: string;
+}
+
+export interface ICustomerOrder {
+  id: string;
+  order_number: string;
+  customer_id: string;
+  status: OrderStatus;
+  payment_method: OrderPaymentMethod;
+  total: number;
+  catatan?: string | null;
+  items: ICustomerOrderItem[];
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface CreateCustomerOrderItemInput {
+  product_id: string;
+  qty: number;
+}
+
+export interface CreateCustomerOrderInput {
+  customer_id: string;
+  payment_method: OrderPaymentMethod;
+  catatan?: string | null;
+  items: CreateCustomerOrderItemInput[];
+}
