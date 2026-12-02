@@ -16,6 +16,7 @@ import {
   RejectCustomerAccountInput,
   ICustomerOrder,
   CreateCustomerOrderInput,
+  OrderStatus,
 } from '../types';
 
 export interface CustomerFilter {
@@ -81,6 +82,17 @@ export interface IDataRepository {
   // Customer Orders (Self-service portal estimation checkout)
   createCustomerOrder(input: CreateCustomerOrderInput): Promise<ICustomerOrder>;
   getCustomerOrders(customer_id: string): Promise<ICustomerOrder[]>;
+  getAllOrders(status?: OrderStatus): Promise<ICustomerOrder[]>;
+  getOrderById(id: string): Promise<ICustomerOrder | null>;
+  updateOrderStatus(
+    id: string,
+    updates: {
+      status: OrderStatus;
+      transaction_id?: string | null;
+      processed_at?: string | null;
+      catatan?: string | null;
+    }
+  ): Promise<ICustomerOrder>;
 
   // Optional reset method for testing / demo reset
   resetMockData?(): Promise<void>;

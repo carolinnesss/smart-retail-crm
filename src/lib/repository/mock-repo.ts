@@ -24,6 +24,7 @@ import {
   ICustomerOrder,
   ICustomerOrderItem,
   CreateCustomerOrderInput,
+  OrderStatus,
 } from '../types';
 import {
   INITIAL_CUSTOMERS,
@@ -849,9 +850,69 @@ export class MockDataRepository implements IDataRepository {
     return this.orders
       .filter((o) => o.customer_id === customer_id)
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-      .map((o) => ({
-        ...o,
-        items: o.items.map((it) => ({ ...it })),
-      }));
+      .map((o) => this.enrichMockOrder(o));
+  }
+
+  private enrichMockOrder(order: ICustomerOrder): ICustomerOrder {
+    const cust = this.customers.find((c) => c.id === order.customer_id);
+    return {
+      ...order,
+      customer_name: cust?.name || order.customer_name || 'Pelanggan',
+      customer_phone: cust?.phone || order.customer_phone || '-',
+      customer_type: cust?.customer_type || order.customer_type || 'Eceran',
+      customer_current_debt: cust?.current_debt ?? order.customer_current_debt ?? 0,
+      customer_max_credit_limit:
+        cust?.max_credit_limit ?? order.customer_max_credit_limit ?? 0,
+      items: order.items.map((it) => ({ ...it })),
+    };
+  }
+
+  public async getAllOrders(status?: OrderStatus): Promise<ICustomerOrder[]> {
+    let list = [...this.orders];
+    if (status) {
+      list = list.filter((o) => o.status === status);
+    }
+    return list
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .map((o) => this.enrichMockOrder(o));
+  }
+
+  public async getOrderById(id: string): Promise<ICustomerOrder | null> {
+    const found = this.orders.find((o) => o.id === id);
+    return found ? this.enrichMockOrder(found) : null;
+  }
+
+  public async updateOrderStatus(
+    id: string,
+    updates: {
+      status: OrderStatus;
+      transaction_id?: string | null;
+      processed_at?: string | null;
+      catatan?: string | null;
+    }
+  ): Promise<ICustomerOrder> {
+    const idx = this.orders.findIndex((o) => o.id === id);
+    if (idx === -1) {
+      throw new Error('Pesanan tidak ditemukan.');
+    }
+
+    const current = this.orders[idx];
+    const updated: ICustomerOrder = {
+      ...current,
+      status: updates.status,
+      transaction_id:
+        updates.transaction_id !== undefined
+          ? updates.transaction_id
+          : current.transaction_id,
+      processed_at:
+        updates.processed_at !== undefined
+          ? updates.processed_at
+          : current.processed_at,
+      catatan: updates.catatan !== undefined ? updates.catatan : current.catatan,
+      updated_at: new Date().toISOString(),
+    };
+
+    this.orders[idx] = updated;
+    return this.enrichMockOrder(updated);
   }
 }

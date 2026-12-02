@@ -14,6 +14,7 @@ import {
   Sparkles,
   UserCheck,
   ShieldAlert,
+  ClipboardList,
 } from 'lucide-react';
 import { getRepository } from '@/lib/repository';
 import { formatIDR, formatDate } from '@/lib/formatters';
@@ -35,17 +36,19 @@ export default async function SmartDashboardPage() {
   }
 
   const repo = getRepository();
-  const [kpis, predictions, recentTransactions, storeSettings, pendingAccounts] = await Promise.all([
+  const [kpis, predictions, recentTransactions, storeSettings, pendingAccounts, allOrders] = await Promise.all([
     repo.getFinancialKPIs(),
     repo.getRestockPredictions(),
     repo.getTransactions({ limit: 5 }),
     repo.getStoreSettings(),
     repo.getCustomerAccounts('PENDING'),
+    repo.getAllOrders(),
   ]);
 
   const urgentPredictions = predictions.filter(
     (p) => p.status === 'CRITICAL' || p.status === 'URGENT'
   );
+  const newOrders = allOrders.filter((o) => o.status === 'BARU');
 
   return (
     <div className="space-y-6">
@@ -310,6 +313,61 @@ export default async function SmartDashboardPage() {
 
         {/* Right Column: Recent Transactions & Shortcuts */}
         <div className="space-y-6">
+          {/* Compact Incoming Orders Summary Card */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="w-4 h-4 text-emerald-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Pesanan Masuk
+                </h3>
+                {newOrders.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-white">
+                    {newOrders.length} BARU
+                  </span>
+                )}
+              </div>
+              <Link
+                href="/pesanan"
+                className="text-xs text-emerald-600 font-semibold hover:underline flex items-center gap-0.5"
+              >
+                <span>Buka Menu</span>
+                <ArrowRight className="w-3 h-3" />
+              </Link>
+            </div>
+
+            <div className="mt-3">
+              {newOrders.length === 0 ? (
+                <p className="text-xs text-slate-400 py-2">
+                  Belum ada pesanan berstatus BARU dari portal pelanggan.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {newOrders.slice(0, 3).map((ord) => (
+                    <Link
+                      key={ord.id}
+                      href="/pesanan"
+                      className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 hover:bg-amber-50 transition-colors text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-slate-900">
+                          {ord.order_number}
+                        </span>
+                        <span className="font-extrabold text-emerald-700">
+                          {formatIDR(ord.total)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-600 mt-0.5">
+                        <span className="truncate">{ord.customer_name}</span>
+                        <span className="font-semibold uppercase">{ord.payment_method}</span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Recent Invoices */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">

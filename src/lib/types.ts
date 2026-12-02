@@ -263,10 +263,17 @@ export interface ICustomerOrder {
   id: string;
   order_number: string;
   customer_id: string;
+  customer_name?: string;
+  customer_phone?: string;
+  customer_type?: CustomerType;
+  customer_current_debt?: number;
+  customer_max_credit_limit?: number;
   status: OrderStatus;
   payment_method: OrderPaymentMethod;
   total: number;
   catatan?: string | null;
+  transaction_id?: string | null;
+  processed_at?: string | null;
   items: ICustomerOrderItem[];
   created_at: string;
   updated_at?: string;

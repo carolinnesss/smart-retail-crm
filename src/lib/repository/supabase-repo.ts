@@ -25,6 +25,7 @@ import {
   ICustomerOrder,
   ICustomerOrderItem,
   CreateCustomerOrderInput,
+  OrderStatus,
 } from '../types';
 import { getSupabaseClient } from '../supabase';
 import { calculateRestockPredictions } from '../ewma-radar';
@@ -757,14 +758,28 @@ export class SupabaseDataRepository implements IDataRepository {
       throw new Error(`Gagal memuat daftar pesanan: ${error.message}`);
     }
 
-    return (data || []).map((row: any) => ({
+    return (data || []).map((row: any) => this.mapOrderRow(row));
+  }
+
+  private mapOrderRow(row: any): ICustomerOrder {
+    const cust = row.customers;
+    return {
       id: row.id,
       order_number: row.order_number,
       customer_id: row.customer_id,
+      customer_name: cust?.name || row.customer_name,
+      customer_phone: cust?.phone || row.customer_phone,
+      customer_type: cust?.customer_type || row.customer_type,
+      customer_current_debt:
+        cust?.current_debt !== undefined ? Number(cust.current_debt) : undefined,
+      customer_max_credit_limit:
+        cust?.max_credit_limit !== undefined ? Number(cust.max_credit_limit) : undefined,
       status: row.status,
       payment_method: row.payment_method,
       total: Number(row.total),
       catatan: row.catatan ?? null,
+      transaction_id: row.transaction_id ?? null,
+      processed_at: row.processed_at ?? null,
       created_at: row.created_at,
       updated_at: row.updated_at,
       items: Array.isArray(row.order_items)
@@ -780,6 +795,80 @@ export class SupabaseDataRepository implements IDataRepository {
             created_at: it.created_at,
           }))
         : [],
-    })) as ICustomerOrder[];
+    };
+  }
+
+  public async getAllOrders(status?: OrderStatus): Promise<ICustomerOrder[]> {
+    let query = this.client
+      .from('orders')
+      .select(
+        '*, customers(name, phone, customer_type, current_debt, max_credit_limit), order_items(*)'
+      )
+      .order('created_at', { ascending: false });
+
+    if (status) {
+      query = query.eq('status', status);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      throw new Error(`Gagal memuat pesanan masuk: ${error.message}`);
+    }
+
+    return (data || []).map((row: any) => this.mapOrderRow(row));
+  }
+
+  public async getOrderById(id: string): Promise<ICustomerOrder | null> {
+    const { data, error } = await this.client
+      .from('orders')
+      .select(
+        '*, customers(name, phone, customer_type, current_debt, max_credit_limit), order_items(*)'
+      )
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(`Gagal memuat detail pesanan: ${error.message}`);
+    }
+    return data ? this.mapOrderRow(data) : null;
+  }
+
+  public async updateOrderStatus(
+    id: string,
+    updates: {
+      status: OrderStatus;
+      transaction_id?: string | null;
+      processed_at?: string | null;
+      catatan?: string | null;
+    }
+  ): Promise<ICustomerOrder> {
+    const payload: Record<string, any> = {
+      status: updates.status,
+      updated_at: new Date().toISOString(),
+    };
+    if (updates.transaction_id !== undefined) {
+      payload.transaction_id = updates.transaction_id;
+    }
+    if (updates.processed_at !== undefined) {
+      payload.processed_at = updates.processed_at;
+    }
+    if (updates.catatan !== undefined) {
+      payload.catatan = updates.catatan;
+    }
+
+    const { error } = await this.client
+      .from('orders')
+      .update(payload)
+      .eq('id', id);
+
+    if (error) {
+      throw new Error(`Gagal memperbarui status pesanan: ${error.message}`);
+    }
+
+    const updated = await this.getOrderById(id);
+    if (!updated) {
+      throw new Error('Pesanan tidak ditemukan setelah diperbarui.');
+    }
+    return updated;
   }
 }

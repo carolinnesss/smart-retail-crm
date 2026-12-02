@@ -14,6 +14,7 @@ import {
   X,
   FileText,
   UserCheck,
+  ClipboardList,
 } from 'lucide-react';
 import { UserRole } from '@/lib/types';
 
@@ -25,6 +26,7 @@ interface SidebarProps {
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const pathname = usePathname();
   const [userRole, setUserRole] = useState<UserRole>('CASHIER');
+  const [newOrdersCount, setNewOrdersCount] = useState<number>(0);
 
   useEffect(() => {
     fetch('/api/auth/me')
@@ -36,6 +38,25 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const fetchOrderBadge = () => {
+      fetch('/api/orders?status=BARU')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.success && typeof data.counts?.BARU === 'number') {
+            setNewOrdersCount(data.counts.BARU);
+          }
+        })
+        .catch(() => {});
+    };
+
+    fetchOrderBadge();
+    window.addEventListener('orders-updated', fetchOrderBadge);
+    return () => {
+      window.removeEventListener('orders-updated', fetchOrderBadge);
+    };
+  }, [pathname]);
 
   const allNavItems = [
     {
@@ -51,6 +72,14 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       icon: ShoppingCart,
       description: 'Grosir/Eceran & Split Payment',
       ownerOnly: false,
+    },
+    {
+      name: 'Pesanan Masuk',
+      href: '/pesanan',
+      icon: ClipboardList,
+      description: 'Verifikasi & Proses Pesanan',
+      ownerOnly: true,
+      badgeCount: newOrdersCount,
     },
     {
       name: 'CRM & Buku Kasbon',
@@ -165,7 +194,15 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                   }`}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="truncate font-semibold">{item.name}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold">{item.name}</span>
+                    {typeof (item as { badgeCount?: number }).badgeCount === 'number' &&
+                      (item as { badgeCount?: number }).badgeCount! > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black leading-none shrink-0">
+                          {(item as { badgeCount?: number }).badgeCount}
+                        </span>
+                      )}
+                  </div>
                   <div
                     className={`text-[11px] truncate ${
                       isActive ? 'text-emerald-100' : 'text-slate-400'

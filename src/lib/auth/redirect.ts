@@ -3,6 +3,7 @@ export const SESSION_EXPIRED_MESSAGE = 'Sesi berakhir, silakan login lagi';
 export const OWNER_ROUTE_PREFIXES = [
   '/dashboard',
   '/pos',
+  '/pesanan',
   '/crm',
   '/persetujuan',
   '/radar',
